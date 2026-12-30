@@ -5,8 +5,14 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "dev:vercel": "node test/vercel-local.js",
     "test": "node --test test/slots.test.js",
     "test:api": "node --test test/api.test.js"
   },
-  "devDependencies": { "wrangler": "4.177.0" }
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
 }
