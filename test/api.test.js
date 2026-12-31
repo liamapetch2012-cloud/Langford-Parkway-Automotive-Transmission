@@ -16,7 +16,7 @@ let day = addDays(today, 7); while (weekday(day) !== 2) day = addDays(day, 1);
 const person = (n, x) => ({ service: 'brakes', date: day, start: 600, name: 'Test ' + n, phone: '250-555-01' + String(n).padStart(2, '0'), year: '2015', make: 'Honda', model: 'Civic', ...x });
 
 test('owner pages are closed to everyone else', async () => {
-  for (const p of ['bookings', 'customers', 'settings', 'news', 'export.csv']) assert.equal((await call('GET', '/api/owner/' + p)).status, 401);
+  for (const p of ['bookings', 'customers', 'settings', 'news', 'stats', 'export.csv']) assert.equal((await call('GET', '/api/owner/' + p)).status, 401);
   assert.equal((await call('POST', '/api/owner/setup', { code: 'wrong', password: 'long-enough-pw' })).status, 403);
   assert.equal((await call('POST', '/api/owner/setup', { code: 'local-test-code-123', password: 'short' })).status, 400);
   assert.equal((await call('POST', '/api/owner/setup', { code: 'local-test-code-123', password: 'long-enough-pw' })).status, 200);
@@ -58,6 +58,20 @@ test('owner sees everything, edits, is warned about clashes and can overrule the
   assert.equal((await call('GET', '/api/owner/bookings?q=%25')).b.bookings.length, 0);
   assert.equal((await call('GET', '/api/owner/customers?q=civic')).b.customers.length, 2);
   assert.match((await call('GET', '/api/owner/export.csv')).b, /"'=1\+1"/);
+});
+test('statistics count what happened, and each number opens the same bookings', async () => {
+  const at = async () => (await call('GET', `/api/owner/stats?from=${day}&to=${day}`)).b.stats;
+  let s = await at();
+  assert.deepEqual([s.all, s.showed, s.moved_customer, s.moved_shop, s.drop], [2, 1, 1, 1, 2]);
+  const c = await call('POST', '/api/bookings', person(30, { start: 900, stay: 'wait' }));
+  await call('POST', '/api/booking/cancel', {}, { 'x-booking': c.b.token });
+  assert.equal((await call('PATCH', '/api/owner/bookings/' + id, { status: 'done', paid_by: 'debit' })).b.booking.paid_by, 'debit');
+  assert.equal((await call('PATCH', '/api/owner/bookings/' + id, { paid_by: 'gold' })).status, 400);
+  s = await at();
+  assert.deepEqual([s.all, s.done, s.paid_debit, s.paid_unset, s.cancelled, s.cancelled_customer, s.cancelled_shop, s.wait], [3, 1, 1, 0, 1, 1, 0, 0]);
+  for (const k of Object.keys(s)) assert.equal((await call('GET', `/api/owner/bookings?from=${day}&to=${day}&stat=${k}`)).b.bookings.length, s[k], k);
+  assert.equal((await call('GET', '/api/owner/bookings?stat=constructor')).status, 400);
+  await call('PATCH', '/api/owner/bookings/' + id, { status: 'in_shop' }); // as it was
 });
 test('hours the owner sets change what customers can book', async () => {
   const { settings: s } = (await call('GET', '/api/owner/settings')).b;

@@ -1,6 +1,7 @@
 import { DEFAULTS, addDays, freeSlots, hoursOn, shopNow, shopOpen, validDate } from './slots.js';
 
 const STATUSES = ['booked', 'in_shop', 'done', 'no_show', 'cancelled'];
+const PAID = ['', 'credit', 'debit', 'tap', 'other'];
 const TAKES_ROOM = `status NOT IN ('cancelled','no_show')`;
 const SESSION_DAYS = 14;
 
@@ -32,7 +33,22 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS hits_k ON hits(k, at)`,
 ];
 let ready;
-const prepare = db => ready ??= db.batch(SCHEMA.map(q => db.prepare(q))).catch(e => { ready = undefined; throw e; });
+// Added after launch, so databases made earlier get them the next time the site starts.
+const ADDED = {
+  paid_by: `TEXT NOT NULL DEFAULT ''`, cancelled_by: `TEXT NOT NULL DEFAULT ''`, // '', 'customer' or 'shop'
+  moves_customer: 'INTEGER NOT NULL DEFAULT 0', moves_shop: 'INTEGER NOT NULL DEFAULT 0',
+};
+async function setUp(db) {
+  await db.batch(SCHEMA.map(q => db.prepare(q)));
+  const columns = async () => (await db.prepare('PRAGMA table_info(bookings)').all()).results.map(c => c.name);
+  const have = await columns();
+  for (const [name, type] of Object.entries(ADDED)) {
+    if (have.includes(name)) continue;
+    try { await db.prepare(`ALTER TABLE bookings ADD COLUMN ${name} ${type}`).run(); }
+    catch (e) { if (!(await columns()).includes(name)) throw e; } // another visit may have added it first
+  }
+}
+const prepare = db => ready ??= setUp(db).catch(e => { ready = undefined; throw e; });
 
 const kvGet = async (db, k) => (await db.prepare('SELECT v FROM kv WHERE k=?').bind(k).first())?.v;
 const kvPut = (db, k, v) => db.prepare('INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').bind(k, v);
@@ -242,14 +258,14 @@ async function customerApi(req, env, url, path) {
     const b = await byToken(db, req), x = await body(req);
     if (b.status !== 'booked' || !isAhead(b, now)) fail(409, 'This booking can’t be changed online any more. Please call the shop.');
     if (path.endsWith('cancel')) {
-      await db.prepare(`UPDATE bookings SET status='cancelled', news='cancelled', updated_at=? WHERE id=? AND status='booked'`).bind(Date.now(), b.id).run();
+      await db.prepare(`UPDATE bookings SET status='cancelled', cancelled_by='customer', news='cancelled', updated_at=? WHERE id=? AND status='booked'`).bind(Date.now(), b.id).run();
     } else {
       await limit(db, 'move:' + ip, 20, 3600);
       const s = await getSettings(db);
       if (!validDate(x.date) || !isInt(x.start, 0, 1439)) fail(400, 'Please pick a time.');
       if (!freeSlots(s, x.date, b.minutes, await roomTaken(db, x.date, x.date, b.id), now).includes(x.start)) fail(409, GONE, 'taken');
       const news = b.news === 'new' ? 'new' : 'moved';
-      if (!await moveBooking(db, b.id, { date: x.date, start: x.start, news, updated_at: Date.now() }, x.date, x.start, b.minutes, s.capacity)) fail(409, GONE, 'taken');
+      if (!await moveBooking(db, b.id, { date: x.date, start: x.start, news, moves_customer: b.moves_customer + (x.date !== b.date || x.start !== b.start ? 1 : 0), updated_at: Date.now() }, x.date, x.start, b.minutes, s.capacity)) fail(409, GONE, 'taken');
     }
     return json({ ok: true });
   }
@@ -258,11 +274,20 @@ async function customerApi(req, env, url, path) {
 
 /* ---------- owner ---------- */
 const forOwner = ({ token, phone_key, ...b }) => b;
-const CSV = ['ref', 'status', 'date', 'time', 'minutes', 'service_name', 'name', 'phone', 'email', 'year', 'make', 'model', 'plate', 'mileage', 'stay', 'issue', 'shop_notes', 'source'];
+const CSV = ['ref', 'status', 'date', 'time', 'minutes', 'service_name', 'name', 'phone', 'email', 'year', 'make', 'model', 'plate', 'mileage', 'stay', 'paid_by', 'cancelled_by', 'moves_customer', 'moves_shop', 'issue', 'shop_notes', 'source'];
 const csvCell = v => {
   let s = String(v ?? '');
   if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // stops spreadsheets running it as a formula
   return '"' + s.replaceAll('"', '""') + '"';
+};
+// Each number on the Stats page, and the list behind it, uses the same rule. ?T is today.
+const STATS = {
+  all: '1', showed: `status IN ('in_shop','done')`, no_show: `status='no_show'`,
+  unmarked: `status='booked' AND date<?T`, upcoming: `status='booked' AND date>=?T`,
+  kept: `status<>'cancelled'`, drop: `status<>'cancelled' AND stay='drop'`, wait: `status<>'cancelled' AND stay='wait'`,
+  done: `status='done'`, ...Object.fromEntries(PAID.map(p => ['paid_' + (p || 'unset'), `status='done' AND paid_by='${p}'`])),
+  cancelled: `status='cancelled'`, cancelled_customer: `status='cancelled' AND cancelled_by='customer'`, cancelled_shop: `status='cancelled' AND cancelled_by<>'customer'`,
+  moved: `moves_customer+moves_shop>0`, moved_customer: 'moves_customer>0', moved_shop: 'moves_shop>0',
 };
 const clock = m => String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 
@@ -324,6 +349,10 @@ async function ownerApi(req, env, url, path) {
       if (!validDate(p.get('from')) || !validDate(p.get('to'))) fail(400, 'Bad dates.');
       where.push('date BETWEEN ? AND ?'); args.push(p.get('from'), p.get('to'));
     }
+    if (p.has('stat')) {
+      const rule = Object.hasOwn(STATS, p.get('stat')) ? STATS[p.get('stat')] : fail(400, 'Unknown statistic.');
+      where.push(`(${rule.replace('?T', '?')})`); if (rule.includes('?T')) args.push(now.date);
+    }
     const scope = p.get('scope');
     if (scope === 'upcoming') { where.push(`date>=? AND status IN ('booked','in_shop')`); args.push(now.date); }
     if (scope === 'past') { where.push(`(date<? OR status IN ('done','no_show'))`); args.push(now.date); }
@@ -339,6 +368,13 @@ async function ownerApi(req, env, url, path) {
     const back = scope && scope !== 'upcoming' || p.has('phone');
     const r = await db.prepare(`SELECT * FROM bookings ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY date ${back ? 'DESC' : ''}, start LIMIT 301`).bind(...args).all();
     return json({ bookings: r.results.slice(0, 300).map(forOwner), more: r.results.length > 300 });
+  }
+
+  if (route === 'GET /api/owner/stats') {
+    const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+    if (!validDate(from) || !validDate(to)) fail(400, 'Bad dates.');
+    const sums = Object.entries(STATS).map(([k, rule]) => `COALESCE(SUM(${rule.replace('?T', '?3')}),0) AS "${k}"`);
+    return json({ stats: await db.prepare(`SELECT ${sums.join(',')} FROM bookings WHERE date BETWEEN ?1 AND ?2`).bind(from, to, now.date).first() });
   }
 
   if (route === 'POST /api/owner/bookings') {
@@ -368,7 +404,8 @@ async function ownerApi(req, env, url, path) {
       if ('name' in b) Object.assign(set, details({ ...old, ...b }, true));
       if ('shop_notes' in b) set.shop_notes = text(b.shop_notes, 2000);
       if ('news' in b) set.news = '';
-      if ('status' in b) { if (!STATUSES.includes(b.status)) fail(400, 'Unknown status.'); set.status = b.status; }
+      if ('status' in b) { if (!STATUSES.includes(b.status)) fail(400, 'Unknown status.'); set.status = b.status; if (b.status !== old.status) set.cancelled_by = b.status === 'cancelled' ? 'shop' : ''; }
+      if ('paid_by' in b) { if (!PAID.includes(b.paid_by)) fail(400, 'Unknown payment type.'); set.paid_by = b.paid_by; }
       if ('service' in b && b.service !== old.service) {
         const v = s.services.find(x => x.id === b.service) ?? fail(400, 'Please pick a service.');
         set.service = v.id; set.service_name = v.name;
@@ -376,6 +413,7 @@ async function ownerApi(req, env, url, path) {
       const date = b.date ?? old.date, start = b.start ?? old.start, minutes = b.minutes ?? old.minutes;
       if (!validDate(date) || !isInt(start, 0, 1439) || !isInt(minutes, 5, 1440)) fail(400, 'Check the date, time and length.');
       Object.assign(set, { date, start, minutes });
+      if (date !== old.date || start !== old.start) set.moves_shop = old.moves_shop + 1;
       const room = st => st !== 'cancelled' && st !== 'no_show';
       const needsRoom = room(set.status ?? old.status) && (date !== old.date || start !== old.start || minutes !== old.minutes || !room(old.status));
       if (needsRoom && !b.force && !shopOpen(s, date, start, minutes)) fail(409, 'The shop is closed or that time is blocked.', 'conflict');

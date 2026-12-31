@@ -2,6 +2,7 @@ import { $, DAYS, addDays, api, car, date, h, shortDate, span, time, weekday } f
 
 const app = $('#app'), dlg = $('#dlg');
 const STATUS = { booked: 'Booked', in_shop: 'In the shop', done: 'Done', no_show: 'No-show', cancelled: 'Cancelled' };
+const PAID = { credit: 'Credit', debit: 'Debit', tap: 'Tap', other: 'Other' };
 const NEWS = { new: 'New booking', moved: 'Customer moved it', cancelled: 'Customer cancelled' };
 let S, today, minute, news = [], day, main, toastTimer, run = 0;
 
@@ -44,14 +45,14 @@ async function start() {
   const tab = (id, name) => h('a', { href: '#' + id, 'data-tab': id }, name);
   app.replaceChildren(h('div', { class: 'shell' },
     h('div', { class: 'side' }, h('div', { class: 'brand' }, 'Langford Parkway', h('span', null, 'Shop bookings')),
-      h('nav', { 'aria-label': 'Main' }, tab('schedule', 'Schedule'), tab('bookings', 'Bookings'), tab('customers', 'Customers'), tab('hours', 'Hours')),
+      h('nav', { 'aria-label': 'Main' }, tab('schedule', 'Schedule'), tab('bookings', 'Bookings'), tab('customers', 'Customers'), tab('stats', 'Stats'), tab('hours', 'Hours')),
       h('a', { class: 'site', href: '/', target: '_blank' }, 'See customer website')), main));
   day ??= today; await poll(true); route();
 }
 async function loadSettings() { const r = await owner('GET', 'settings'); S = r.settings; today = r.today; minute = r.minute; }
 
 /* ---------- screens ---------- */
-const SCREENS = { schedule, bookings, customers, hours };
+const SCREENS = { schedule, bookings, customers, stats, hours };
 let screen = 'schedule', dirty = false;
 function route() {
   if (!S) return;
@@ -68,7 +69,7 @@ function route() {
 const draw = () => SCREENS[screen]().catch(e => { if (S) main.replaceChildren(h('p', { class: 'error' }, e.message), h('div', null, h('button', { class: 'btn', onclick: draw }, 'Try again'))); });
 addEventListener('hashchange', route);
 addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
-const refresh = () => { if (screen === 'schedule') draw(); else if (screen !== 'hours') main.querySelector('.find')?.reload(); };
+const refresh = () => { if (screen === 'schedule' || screen === 'stats') draw(); else if (screen !== 'hours') main.querySelector('.find')?.reload(); };
 
 // Looks for new bookings every 30 seconds while the page is in view.
 async function poll(first) {
@@ -188,6 +189,9 @@ function changeDay() {
 }
 
 /* ---------- one booking ---------- */
+const times = n => n === 1 ? 'once' : `${n} times`;
+const changes = b => [b.moves_customer && `Moved ${times(b.moves_customer)} online by the customer`, b.moves_shop && `Moved ${times(b.moves_shop)} by the shop`,
+  b.status === 'cancelled' && (b.cancelled_by === 'customer' ? 'Cancelled online by the customer' : 'Cancelled by the shop')].filter(Boolean).join('\n');
 function open(b) {
   const msg = h('div', { role: 'alert' });
   const patch = async (data, done) => {
@@ -201,11 +205,12 @@ function open(b) {
     if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = 'Yes, delete it for good'; return; }
     try { await owner('DELETE', 'bookings/' + b.id); dlg.close(); toast('Booking deleted'); refresh(); } catch (e) { toast(e.message); }
   } }, 'Delete this booking and its details');
-  const facts = [['Phone', h('a', { href: phoneHref(b.phone) }, b.phone)], ['Email', b.email && h('a', { href: 'mailto:' + b.email }, b.email)], ['Vehicle', car(b)], ['Plate', b.plate], ['Mileage', b.mileage && /^\d+$/.test(b.mileage) ? (+b.mileage).toLocaleString('en-CA') + ' km' : b.mileage], ['Problem', b.issue], ['Plan', b.stay === 'wait' ? 'Wants to wait' : 'Leaving the vehicle'], ['Booked', `${b.source === 'online' ? 'Online' : 'By the shop'}, ${new Date(b.created_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}`], ['Reference', b.ref]];
+  const facts = [['Phone', h('a', { href: phoneHref(b.phone) }, b.phone)], ['Email', b.email && h('a', { href: 'mailto:' + b.email }, b.email)], ['Vehicle', car(b)], ['Plate', b.plate], ['Mileage', b.mileage && /^\d+$/.test(b.mileage) ? (+b.mileage).toLocaleString('en-CA') + ' km' : b.mileage], ['Problem', b.issue], ['Plan', b.stay === 'wait' ? 'Wants to wait' : 'Leaving the vehicle'], ['Booked', `${b.source === 'online' ? 'Online' : 'By the shop'}, ${new Date(b.created_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}`], ['Changed', changes(b)], ['Reference', b.ref]];
   sheet(b.name,
     h('div', { class: 'when' }, `${date(b.date)}, ${time(b.start)}`, h('span', null, `${b.service_name}, ${span(b.minutes)}`)),
     h('div', { class: 'acts' }, h('a', { class: 'btn', href: phoneHref(b.phone) }, 'Call'), h('button', { class: 'btn line', onclick: () => edit(b) }, 'Edit or move'), h('button', { class: 'btn line', onclick: () => history1(b) }, 'Past visits')),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Status' }, Object.entries(STATUS).map(([k, t]) => h('button', { 'aria-pressed': String(b.status === k), onclick: () => k !== b.status && patch({ status: k }, `Marked: ${t}`) }, t))), msg,
+    h('div', { class: 'pay' }, h('h3', null, 'How they paid'), h('div', { class: 'seg', role: 'group', 'aria-label': 'How they paid' }, Object.entries(PAID).map(([k, t]) => h('button', { 'aria-pressed': String(b.paid_by === k), onclick: () => patch({ paid_by: b.paid_by === k ? '' : k }, b.paid_by === k ? 'Payment type cleared' : `Paid by: ${t}`) }, t)))),
     h('dl', { class: 'facts' }, facts.filter(f => f[1]).map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
     h('label', null, 'Shop notes', h('small', null, 'Only you can see these'), notes),
     h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => patch({ shop_notes: notes.value }, 'Notes saved') }, 'Save notes')), h('hr'), del);
@@ -288,6 +293,41 @@ async function customers() {
   });
   main.replaceChildren(h('div', { class: 'bar' }, h('h1', null, 'Customers')), f.find, f.out);
   await f.reload();
+}
+
+/* ---------- statistics ---------- */
+let period = 'month';
+function periodDates() {
+  const y = +today.slice(0, 4), m = +today.slice(5, 7), day1 = (yy, mm) => new Date(Date.UTC(yy, mm - 1, 1)).toISOString().slice(0, 10);
+  return { month: [day1(y, m), addDays(day1(y, m + 1), -1)], last: [day1(y, m - 1), addDays(day1(y, m), -1)], quarter: [addDays(today, -89), today], year: [`${y}-01-01`, `${y}-12-31`], all: ['2000-01-01', '2999-12-31'] }[period];
+}
+const pct = (n, of) => of ? Math.round(n / of * 100) + '%' : '0%';
+async function stats() {
+  const mine = ++run, [from, to] = periodDates(), { stats: s } = await owner('GET', `stats?from=${from}&to=${to}`);
+  if (mine !== run || screen !== 'stats') return;
+  const list = async (key, title) => {
+    try {
+      const r = await owner('GET', `bookings?from=${from}&to=${to}&stat=${key}`);
+      sheet(title, h('p', { class: 'soft' }, `${r.bookings.length}${r.more ? '+' : ''} booking${r.bookings.length === 1 ? '' : 's'}. Click one to see the customer and vehicle.`), people(r.bookings));
+    } catch (e) { toast(e.message); }
+  };
+  // One bar per answer; the share is out of `of`. A bar opens the bookings it counts.
+  const bars = (title, note, of, rows) => h('section', { class: 'stat' }, h('h2', null, title), h('p', { class: 'soft' }, note),
+    of ? h('div', null, rows.map(([key, label]) => h('button', { class: 'barrow', disabled: !s[key], onclick: () => list(key, label) },
+      h('span', null, label), h('span', { class: 'num' }, h('b', null, String(s[key])), ` ${pct(s[key], of)}`), h('span', { class: 'track', 'aria-hidden': 'true' }, h('i', { style: { width: s[key] / of * 100 + '%' } })))))
+      : h('p', { class: 'none' }, 'Nothing to show for this period yet.'));
+  const pick = h('select', { id: 'period', 'aria-label': 'Period', onchange: () => { period = pick.value; draw(); } }, [['month', 'This month'], ['last', 'Last month'], ['quarter', 'Last 90 days'], ['year', 'This year'], ['all', 'All time']].map(([v, t]) => h('option', { value: v }, t)));
+  pick.value = period;
+  const came = s.showed + s.no_show, big = (n, t) => h('div', null, h('strong', null, n), h('span', null, t));
+  main.replaceChildren(...[h('div', { class: 'bar' }, h('h1', null, 'Stats'), h('div', { style: { width: '190px' } }, pick)),
+    h('div', { class: 'head' }, big(String(s.all), `booking${s.all === 1 ? '' : 's'}, ${s.upcoming} still to come`), big(came ? pct(s.showed, came) : '–', came ? 'of customers showed up' : 'showed up (none marked yet)'), big(s.all ? pct(s.cancelled, s.all) : '–', 'of bookings cancelled')),
+    s.unmarked > 0 && h('div', { class: 'warn' }, h('p', null, `${s.unmarked} past booking${s.unmarked === 1 ? ' isn’t' : 's aren’t'} marked yet, so ${s.unmarked === 1 ? 'it isn’t' : 'they aren’t'} counted in who showed up.`), h('div', null, h('button', { class: 'btn', onclick: () => list('unmarked', 'Past bookings to mark') }, 'Mark them now'))),
+    h('div', { class: 'statgrid' },
+      bars('Who shows up', 'Out of bookings you’ve marked', came, [['showed', 'Showed up'], ['no_show', 'Didn’t show up']]),
+      bars('Leaving the vehicle or waiting', 'What customers planned, not counting cancelled bookings', s.kept, [['drop', 'Leaving the vehicle'], ['wait', 'Waiting at the shop']]),
+      bars('How they pay', 'Out of bookings marked Done', s.done, [...Object.entries(PAID).map(([k, t]) => ['paid_' + k, t]), ['paid_unset', 'Not filled in']]),
+      bars('Cancelled or changed', 'Out of all bookings. One booking can be in more than one row', s.all, [['cancelled_customer', 'Cancelled online by the customer'], ['cancelled_shop', 'Cancelled by the shop'], ['moved_customer', 'Time changed online by the customer'], ['moved_shop', 'Time changed by the shop']])),
+    h('p', { class: 'hint' }, 'Periods go by the appointment date. If a customer phones to cancel or change and you do it here, it counts as “by the shop”.')].filter(Boolean));
 }
 
 /* ---------- hours and settings ---------- */
