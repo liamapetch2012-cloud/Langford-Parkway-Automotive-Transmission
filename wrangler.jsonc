@@ -5,5 +5,10 @@
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // No database_id on purpose: Cloudflare creates the database on the first deploy.
   "d1_databases": [{ "binding": "DB", "database_name": "langford-parkway-bookings" }],
+  // Weekly backups: Mondays at 10:17 UTC, which is night-time at the shop. No id on purpose, as above.
+  "kv_namespaces": [{ "binding": "BACKUPS" }],
+  "triggers": { "crons": ["17 10 * * MON"] },
+  // Booking emails need a domain set up in Cloudflare Email Service first. See README, then uncomment:
+  // "send_email": [{ "name": "EMAIL" }],
   "observability": { "enabled": true }
 }

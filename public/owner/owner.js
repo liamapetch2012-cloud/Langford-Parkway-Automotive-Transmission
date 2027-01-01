@@ -277,7 +277,9 @@ async function bookings() {
     const r = await owner('GET', `bookings?scope=${scope.value}&q=${encodeURIComponent(q)}`);
     return r.bookings.length ? [people(r.bookings), r.more ? MORE : ''] : nothing(q ? 'Nothing matches that search.' : scope.value === 'upcoming' ? 'No upcoming bookings yet. New ones appear here by themselves.' : 'Nothing here yet.');
   }, scope);
-  main.replaceChildren(...[newsBox(), h('div', { class: 'bar' }, h('h1', null, 'Bookings'), h('a', { class: 'btn line', href: '/api/owner/export.csv', download: '' }, 'Download as spreadsheet'), h('button', { class: 'btn', onclick: () => edit(null, { date: day }) }, 'Add booking')), f.find, f.out].filter(Boolean));
+  const saved = h('p', { class: 'hint' });
+  main.replaceChildren(...[newsBox(), h('div', { class: 'bar' }, h('h1', null, 'Bookings'), h('a', { class: 'btn line', href: '/api/owner/export.csv', download: '' }, 'Download as spreadsheet'), h('button', { class: 'btn', onclick: () => edit(null, { date: day }) }, 'Add booking')), f.find, f.out, saved].filter(Boolean));
+  owner('GET', 'backup').then(b => { if (b.on) saved.textContent = b.last ? `Last automatic backup: ${date(b.last.date)}, ${b.last.count} booking${b.last.count === 1 ? '' : 's'}.` : 'The first automatic backup runs on Monday.'; }).catch(() => {});
   await f.reload();
 }
 async function customers() {

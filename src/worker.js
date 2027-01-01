@@ -1,3 +1,5 @@
+import { backUp, lastBackup } from './backup.js';
+import { sendMail } from './mail.js';
 import { DEFAULTS, addDays, freeSlots, hoursOn, shopNow, shopOpen, validDate } from './slots.js';
 
 const STATUSES = ['booked', 'in_shop', 'done', 'no_show', 'cancelled'];
@@ -189,7 +191,7 @@ async function byToken(db, req, must = true) {
 }
 const isAhead = (b, now) => b.date > now.date || (b.date === now.date && b.start > now.minute);
 
-async function customerApi(req, env, url, path) {
+async function customerApi(req, env, url, path, later) {
   const db = env.DB, now = shopNow(), ip = req.headers.get('cf-connecting-ip') ?? 'local';
   const route = req.method + ' ' + path;
 
@@ -226,11 +228,12 @@ async function customerApi(req, env, url, path) {
     const open = await db.prepare(`SELECT COUNT(*) n FROM bookings WHERE phone_key=? AND date>=? AND status='booked' AND source='online'`).bind(d.phone_key, now.date).first();
     if (open.n >= 4) fail(429, 'There are already several bookings under that phone number. Please call the shop.');
     const token = random(20), at = Date.now(), ref = newRef();
-    const id = await insertBooking(db, {
+    const row = {
       ref, token: await sha(token), source: 'online', news: 'new', date: b.date, start: b.start, minutes: service.minutes,
       service: service.id, service_name: service.name, ...d, created_at: at, updated_at: at,
-    }, s.capacity);
-    if (!id) fail(409, GONE, 'taken');
+    };
+    if (!await insertBooking(db, row, s.capacity)) fail(409, GONE, 'taken');
+    later(sendMail(env, 'new', row, { origin: url.origin, token }));
     return json({ token, ref }, 201);
   }
 
@@ -239,10 +242,11 @@ async function customerApi(req, env, url, path) {
     return json({ ...forCustomer(b), canChange: b.status === 'booked' && isAhead(b, now) });
   }
   if (route === 'POST /api/booking/cancel' || route === 'POST /api/booking/move') {
-    const b = await byToken(db, req), x = await body(req);
+    const b = await byToken(db, req), x = await body(req), mail = { origin: url.origin, token: req.headers.get('x-booking') };
     if (b.status !== 'booked' || !isAhead(b, now)) fail(409, 'This booking can’t be changed online any more. Please call the shop.');
     if (path.endsWith('cancel')) {
-      await db.prepare(`UPDATE bookings SET status='cancelled', news='cancelled', updated_at=? WHERE id=? AND status='booked'`).bind(Date.now(), b.id).run();
+      const r = await db.prepare(`UPDATE bookings SET status='cancelled', news='cancelled', updated_at=? WHERE id=? AND status='booked'`).bind(Date.now(), b.id).run();
+      if (r.meta.changes) later(sendMail(env, 'cancelled', b, mail));
     } else {
       await limit(db, 'move:' + ip, 20, 3600);
       const s = await getSettings(db);
@@ -250,6 +254,7 @@ async function customerApi(req, env, url, path) {
       if (!freeSlots(s, x.date, b.minutes, await roomTaken(db, x.date, x.date, b.id), now).includes(x.start)) fail(409, GONE, 'taken');
       const news = b.news === 'new' ? 'new' : 'moved';
       if (!await moveBooking(db, b.id, { date: x.date, start: x.start, news, updated_at: Date.now() }, x.date, x.start, b.minutes, s.capacity)) fail(409, GONE, 'taken');
+      if (x.date !== b.date || x.start !== b.start) later(sendMail(env, 'moved', { ...b, date: x.date, start: x.start }, { ...mail, before: b }));
     }
     return json({ ok: true });
   }
@@ -395,6 +400,8 @@ async function ownerApi(req, env, url, path) {
     return json({ customers: r.results.slice(0, 300), more: r.results.length > 300 });
   }
 
+  if (route === 'GET /api/owner/backup') return json({ on: !!env.BACKUPS, last: await lastBackup(env) });
+
   if (route === 'GET /api/owner/export.csv') {
     const rows = (await db.prepare('SELECT * FROM bookings ORDER BY date,start').all()).results;
     const out = [CSV, ...rows.map(b => CSV.map(c => c === 'time' ? clock(b.start) : b[c]))].map(r => r.map(csvCell).join(',')).join('\r\n');
@@ -413,18 +420,23 @@ async function body(req) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url), path = url.pathname;
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       const origin = req.headers.get('origin');
       if (req.method !== 'GET' && origin && origin !== url.origin) fail(403, 'Bad request.');
       await prepare(env.DB);
-      return await (path.startsWith('/api/owner/') ? ownerApi : customerApi)(req, env, url, path);
+      return await (path.startsWith('/api/owner/') ? ownerApi : customerApi)(req, env, url, path, job => ctx?.waitUntil(job));
     } catch (e) {
       if (e instanceof Oops) return json({ error: e.message, code: e.code }, e.status);
       console.error(e);
       return json({ error: 'Something went wrong. Please try again, or call 250-478-4222.' }, 500);
     }
+  },
+  // The weekly backup. If it fails, this throws so Cloudflare records the run as failed.
+  async scheduled(event, env) {
+    await prepare(env.DB);
+    await backUp(env, shopNow(new Date(event.scheduledTime)).date);
   },
 };

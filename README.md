@@ -35,6 +35,32 @@ After that, every push to `main` updates the site. Bookings are not affected.
 
 **Forgot the password?** Choose "Forgot password" on the sign-in page and use the setup code.
 
+## Backups (Cloudflare only)
+
+Every Monday the site saves a copy of all bookings and settings to a separate Cloudflare KV store named in `wrangler.jsonc`. Copies are deleted after 91 days. The Bookings page shows the date of the last one. Passwords are never in a copy.
+
+To restore one, download it from **Storage & databases**, **KV** in Cloudflare, then run these. This adds missing bookings and never overwrites existing ones:
+
+```bash
+node scripts/restore.js bookings-2027-01-04.json > restore.sql
+```
+
+```bash
+npx wrangler d1 execute langford-parkway-bookings --remote --file restore.sql
+```
+
+Backup copies and `restore.sql` hold customer details. Never commit them, and delete them when you are done.
+
+## Booking emails (Cloudflare only, off until set up)
+
+The shop gets an email when a customer books, moves or cancels online. Customers can also get a confirmation with their private link.
+
+1. Add a domain to Cloudflare and set it up as a sending domain in **Email Service**.
+2. In Email Service, add the shop's address as a destination address. The shop must click the link Cloudflare emails them.
+3. Uncomment `send_email` in `wrangler.jsonc`.
+4. In **Settings**, then **Variables & Secrets**, add these as **Secrets**: `FROM_EMAIL` (an address on your domain) and `SHOP_EMAIL` (the address from step 2).
+5. To email customers too, which needs the Workers Paid plan, add `CUSTOMER_EMAILS` with the value `on`.
+
 ## Work on it
 
 ```bash
@@ -49,12 +75,13 @@ npm run dev
 
 `npm run dev:vercel` runs the Vercel version instead, at http://localhost:3000, with a throwaway database.
 
-`npm test` checks the scheduling rules. `npm run test:api` checks bookings, sign-in and settings against a running local server with an empty database (delete `.wrangler` while the server is stopped to empty it).
+`npm test` checks the scheduling rules, emails and backups. `npm run test:api` checks bookings, sign-in and settings against a running local server with an empty database (delete `.wrangler` while the server is stopped to empty it).
 
 ## Where things are
 
 - `src/slots.js`: which times are free, and the starting settings
 - `src/worker.js`: bookings, sign-in and settings
+- `src/mail.js`, `src/backup.js`, `scripts/restore.js`: booking emails, weekly backups, and restoring one
 - `api/index.js`, `src/turso.js`, `vercel.json`: what Vercel needs
 - `wrangler.jsonc`, `public/_headers`: what Cloudflare needs
 - `public/`: the customer pages; `public/owner/`: the owner page
