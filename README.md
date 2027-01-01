@@ -37,7 +37,7 @@ After that, every push to `main` updates the site. Bookings are not affected.
 
 ## Backups (Cloudflare only)
 
-Every Monday the site saves a copy of all bookings and settings to a separate Cloudflare KV store named in `wrangler.jsonc`. Copies are deleted after 91 days. The Bookings page shows the date of the last one. Passwords are never in a copy.
+Every Monday a separate small job, `langford-parkway-backup`, saves a copy of all bookings and settings to the Cloudflare KV store `langford-parkway-backups`. It is set up in `wrangler.backup.jsonc`, and `npm run deploy:backup` updates it. Copies are deleted after 91 days. The Bookings page shows the date of the last one. Passwords are never in a copy.
 
 To restore one, download it from **Storage & databases**, **KV** in Cloudflare, then run these. This adds missing bookings and never overwrites existing ones:
 
@@ -81,7 +81,7 @@ npm run dev
 
 - `src/slots.js`: which times are free, and the starting settings
 - `src/worker.js`: bookings, sign-in and settings
-- `src/mail.js`, `src/backup.js`, `scripts/restore.js`: booking emails, weekly backups, and restoring one
+- `src/mail.js`, `src/backup.js`, `src/backup-worker.js`, `scripts/restore.js`: booking emails, weekly backups, and restoring one
 - `api/index.js`, `src/turso.js`, `vercel.json`: what Vercel needs
 - `wrangler.jsonc`, `public/_headers`: what Cloudflare needs
 - `public/`: the customer pages; `public/owner/`: the owner page

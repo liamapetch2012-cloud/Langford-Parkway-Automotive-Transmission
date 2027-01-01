@@ -1,0 +1,12 @@
+{
+  // The weekly backup job. Deploy it with: npm run deploy:backup
+  "name": "langford-parkway-backup",
+  "main": "src/backup-worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "langford-parkway-bookings", "database_id": "12c43b68-a58a-43d9-b4a7-b3d680200466" }],
+  "kv_namespaces": [{ "binding": "BACKUPS", "id": "5f03a2c1610645f29737d0f7cbd1d38a" }],
+  "triggers": { "crons": ["17 10 * * MON"] }, // Mondays at 10:17 UTC, night-time at the shop
+  "observability": { "enabled": true }
+}

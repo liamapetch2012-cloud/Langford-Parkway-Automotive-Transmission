@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
+import backupWorker from '../src/backup-worker.js';
 import worker from '../src/worker.js';
 import { tursoDb } from '../src/turso.js';
 import { addDays, shopNow, weekday } from '../src/slots.js';
@@ -68,16 +69,17 @@ test('the weekly backup can be restored into an empty database', async () => {
   assert.equal((await call('GET', '/api/owner/backup')).status, 401);
   await call('POST', '/api/owner/setup', { code: 'local-test-code-123', password: 'long-enough-pw' });
   assert.deepEqual((await call('GET', '/api/owner/backup')).b, { on: true, last: null });
-  await worker.scheduled({ scheduledTime: Date.parse('2027-01-04T10:17:00Z') }, env);
+  await client.execute("ALTER TABLE bookings ADD COLUMN paid_by TEXT NOT NULL DEFAULT ''");
+  await backupWorker.scheduled({ scheduledTime: Date.parse('2027-01-04T10:17:00Z') }, env);
   const { v, expirationTtl } = store.get('bookings-2027-01-04.json');
   assert.equal(expirationTtl, 91 * 86400); assert.ok(!v.includes('password'));
   assert.deepEqual((await call('GET', '/api/owner/backup')).b.last, { date: '2027-01-04', count: 4 });
 
   const empty = createClient({ url: 'file:' + join(mkdtempSync(join(tmpdir(), 'shop-')), 'b.db') });
-  for (const t of (await client.execute(`SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('bookings','kv')`)).rows) await empty.execute(t.sql);
+  for (const t of (await client.execute(`SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('bookings','kv')`)).rows) await empty.execute(t.sql.replace(`, paid_by TEXT NOT NULL DEFAULT ''`, ""));
   const sql = restoreSql(JSON.parse(v));
   await empty.executeMultiple(sql); await empty.executeMultiple(sql); // twice is harmless
-  const all = async c => (await c.execute('SELECT * FROM bookings ORDER BY id')).rows.map(r => ({ ...r }));
+  const all = async c => (await c.execute('SELECT * FROM bookings ORDER BY id')).rows.map(r => { const { paid_by, ...x } = r; return x; });
   assert.deepEqual(await all(empty), await all(client));
   assert.throws(() => restoreSql({ ...JSON.parse(v), count: 9 }));
 });

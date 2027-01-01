@@ -1,4 +1,4 @@
-import { backUp, lastBackup } from './backup.js';
+import { lastBackup } from './backup.js';
 import { sendMail } from './mail.js';
 import { DEFAULTS, addDays, freeSlots, hoursOn, shopNow, shopOpen, validDate } from './slots.js';
 
@@ -433,10 +433,5 @@ export default {
       console.error(e);
       return json({ error: 'Something went wrong. Please try again, or call 250-478-4222.' }, 500);
     }
-  },
-  // The weekly backup. If it fails, this throws so Cloudflare records the run as failed.
-  async scheduled(event, env) {
-    await prepare(env.DB);
-    await backUp(env, shopNow(new Date(event.scheduledTime)).date);
   },
 };
